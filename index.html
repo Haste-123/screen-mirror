@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; connect-src https://ntfy.sh; media-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Screen Mirror">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>Screen Mirror</title>
+<style>
+:root{--text:#eef1f7;--dim:#a3abbb;--accent:#5b9dff;--glass:rgba(24,27,35,.78);--line:rgba(255,255,255,.1)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--text);
+  font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#stage{position:fixed;inset:0;touch-action:none;overflow:hidden}
+video{position:absolute;left:50%;top:50%;transform-origin:center;background:#000;opacity:0;transition:opacity .25s}
+video.on{opacity:1}
+video.glide{transition:opacity .25s,transform .22s ease-out}
+#note{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:32px;pointer-events:none;transition:opacity .2s}
+#note.off{opacity:0;visibility:hidden}
+#note>div{max-width:300px}
+#note h1{font-size:19px;font-weight:600;margin:16px 0 6px}
+#note p{margin:0;color:var(--dim)}
+#note button{pointer-events:auto;margin-top:20px}
+.spin{width:30px;height:30px;margin:auto;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:s .9s linear infinite}
+@keyframes s{to{transform:rotate(1turn)}}
+.solid{border:0;border-radius:12px;min-height:46px;padding:0 24px;font:600 16px/1 inherit;font-family:inherit;background:var(--accent);color:#07101f}
+#bar{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translate(-50%,0);
+  width:min(430px,calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  background:var(--glass);-webkit-backdrop-filter:blur(22px) saturate(1.5);backdrop-filter:blur(22px) saturate(1.5);
+  border:1px solid var(--line);border-radius:20px;padding:12px;transition:opacity .2s,transform .2s ease-out}
+#bar.off{opacity:0;pointer-events:none;visibility:hidden;transform:translate(-50%,14px);transition:opacity .2s,transform .2s,visibility 0s .2s}
+.row{display:flex;align-items:center;gap:8px}
+.row+.row{margin-top:10px}
+.row[hidden]{display:none}
+.label{width:62px;flex:none;color:var(--dim);font-size:14px;padding-left:4px}
+.seg{flex:1;display:flex;background:rgba(255,255,255,.07);border-radius:11px;padding:2px;min-width:0}
+.seg button{flex:1;min-width:0;min-height:40px;border:0;border-radius:9px;background:none;color:var(--text);font:500 14px inherit;font-family:inherit;white-space:nowrap;padding:0 4px}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.18);font-weight:600}
+.act{flex:1;min-height:44px;border:0;border-radius:11px;background:rgba(255,255,255,.1);color:var(--text);font:600 14px inherit;font-family:inherit}
+button:active{opacity:.65}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#stat{color:var(--dim);font-size:13px;text-align:center;font-variant-numeric:tabular-nums;margin-top:10px}
+#sound{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top));transform:translateX(-50%);min-height:44px;padding:0 20px;border:1px solid var(--line);border-radius:22px;
+  background:var(--glass);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);color:var(--text);font:600 15px inherit;font-family:inherit;white-space:nowrap}
+#sound[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.spin{animation-duration:2.5s}}
+</style>
+</head>
+<body>
+<div id="stage"><video id="v" muted autoplay playsinline disablepictureinpicture></video></div>
+<div id="note" role="status"><div><div class="spin" id="spin"></div><h1 id="nt">Connecting to your PC</h1><p id="np"></p><button class="solid" id="retry" hidden>Try again</button></div></div>
+<button id="sound" hidden>Tap for sound</button>
+<div id="bar" class="off">
+  <div class="row" id="monRow" hidden><span class="label">Screen</span><div class="seg" id="mon"></div></div>
+  <div class="row"><span class="label">Quality</span><div class="seg" id="quality"></div></div>
+  <div class="row"><span class="label">Motion</span><div class="seg" id="fps"></div></div>
+  <div class="row"><span class="label">Sound</span><div class="seg" id="snd"></div></div>
+  <div class="row"><button class="act" id="rot">Rotate</button><button class="act" id="fit">Reset zoom</button><button class="act" id="full">Full screen</button></div>
+  <div id="stat"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), stage=$('stage'), bar=$('bar');
+/* Opened from the PC itself (home network) or from the web page (anywhere). */
+const AWAY=location.protocol==='https:', RELAY='https://ntfy.sh';
+const KEY=new URLSearchParams(AWAY?location.hash.slice(1):location.search).get('k')||'';
+let pc=null, vid=null, gen=0, retryT=0, tries=0, hideT=0, statT=0, prev=null, lastFrames=-1, stuck=0;
+let S={x:0,y:0,z:1,r:0};
+try{S.r=localStorage.getItem('rot')==='1'?1:0}catch(e){}
+
+/* ---- reaching the PC from anywhere: one encrypted note each way, then a direct connection ---- */
+const enc=new TextEncoder(), hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const sha=t=>crypto.subtle.digest('SHA-256',enc.encode(t+KEY));
+const pipe=(data,how)=>new Response(new Blob([data]).stream().pipeThrough(how)).arrayBuffer();
+async function viaNote(body){
+  const id=hex(crypto.getRandomValues(new Uint8Array(16))), topic='sm'+hex(await sha('topic|')).slice(0,40);
+  const key=await crypto.subtle.importKey('raw',await sha('enc|'),'AES-GCM',false,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const z=await pipe(enc.encode(JSON.stringify({t:Date.now()/1000,id,...body})),new CompressionStream('deflate'));
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('offer')},key,z));
+  const note64=btoa(String.fromCharCode(...iv,...ct));
+  const es=new EventSource(`${RELAY}/sm${id}/sse`);
+  try{
+    const text=await new Promise((ok,no)=>{
+      const t=setTimeout(()=>no(new Error('no answer')),12000); let sent=false;
+      es.onopen=async()=>{
+        if(sent) return; sent=true;
+        try{const r=await fetch(`${RELAY}/${topic}?cache=no&firebase=no`,{method:'POST',body:note64});
+          if(r.status===429) no(Object.assign(new Error('The message service is busy. Wait a minute, then try again.'),{status:429}));
+          else if(!r.ok) no(new Error('relay'))}catch(e){no(e)}
+      };
+      es.onmessage=e=>{clearTimeout(t);try{ok(JSON.parse(e.data).message)}catch(x){no(x)}};
+    });
+    const raw=Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+    const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12),additionalData:enc.encode('answer'+id)},key,raw.slice(12));
+    const d=JSON.parse(new TextDecoder().decode(await pipe(pt,new DecompressionStream('deflate'))));
+    if(d.error) throw Object.assign(new Error(d.error),{status:d.status||400});
+    return d;
+  }finally{es.close()}
+}
+let dc=null, dcN=0; const waiting=new Map();
+function viaChannel(path,body){
+  return new Promise((ok,no)=>{
+    if(!dc||dc.readyState!=='open') return no(new Error('not connected'));
+    const n=++dcN, t=setTimeout(()=>{waiting.delete(n);no(new Error('no answer'))},8000);
+    waiting.set(n,d=>{clearTimeout(t);waiting.delete(n);ok(d)});
+    dc.send(JSON.stringify({n,path,body:body||{}}));
+  });
+}
+function bye(id){
+  if(AWAY){try{dc&&dc.readyState==='open'&&dc.send(JSON.stringify({n:0,path:'/bye'}))}catch(e){}}
+  else fetch('/bye',{method:'POST',keepalive:true,headers:{'X-Key':KEY,'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});
+}
+
+async function api(path,body){
+  if(AWAY) return path==='/offer'?viaNote(body):viaChannel(path,body);
+  const c=new AbortController(), t=setTimeout(()=>c.abort(),8000);
+  try{
+    const r=await fetch(path,{method:body?'POST':'GET',signal:c.signal,
+      headers:{'X-Key':KEY,...(body?{'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body)});
+    const d=await r.json();
+    if(!r.ok) throw Object.assign(new Error(d.error||'Something went wrong'),{status:r.status});
+    return d;
+  }finally{clearTimeout(t)}
+}
+
+/* ---- messages ---- */
+function note(title,text,btn){
+  $('note').classList.remove('off'); $('nt').textContent=title; $('np').textContent=text||'';
+  $('spin').hidden=!!btn; $('spin').style.display=btn?'none':''; $('retry').hidden=!btn; if(btn)$('retry').textContent=btn;
+}
+const clearNote=()=>$('note').classList.add('off');
+
+/* ---- sound: iPhones only allow it after a tap ---- */
+let wantSound=true; try{wantSound=localStorage.getItem('sound')!=='0'}catch(e){}
+async function start(g){
+  if(wantSound){
+    v.muted=false;
+    try{await v.play(); return soundUI()}catch(e){if(e.name==='AbortError')return}
+  }
+  v.muted=true;
+  try{await v.play()}catch(e){if(g===gen&&e.name!=='AbortError')note('Ready','','Start watching')}
+  soundUI();
+}
+function soundUI(){
+  $('sound').hidden=!(wantSound&&v.muted&&pc);
+  seg($('snd'),[[true,'On'],[false,'Off']],wantSound,setSound);
+}
+function setSound(on){
+  wantSound=on; try{localStorage.setItem('sound',on?'1':'0')}catch(e){}
+  v.muted=!on; if(v.srcObject) v.play().catch(()=>{}); $('sound').hidden=true;
+}
+$('sound').onclick=()=>setSound(true);
+
+/* ---- connection ---- */
+function close(){
+  clearInterval(statT); clearTimeout(retryT);
+  if(vid) bye(vid);
+  vid=null; if(pc){pc.onconnectionstatechange=pc.ontrack=null; pc.close(); pc=null}
+}
+function gathered(p){
+  return new Promise(ok=>{
+    if(p.iceGatheringState==='complete') return ok();
+    const t=setTimeout(ok,AWAY?3000:1500);
+    p.addEventListener('icegatheringstatechange',()=>{if(p.iceGatheringState==='complete'){clearTimeout(t);ok()}});
+  });
+}
+async function connect(){
+  close(); const g=++gen; $('sound').hidden=true;
+  if(!KEY) return note('Scan the code','Open Screen Mirror on your PC and point your iPhone’s camera at the code there.','Try again');
+  v.classList.remove('on');
+  note('Connecting to your PC', tries>1?'Make sure your PC is on and Screen Mirror is open.':'');
+  try{
+    if(!AWAY) show(await api('/state'));
+    const p=pc=new RTCPeerConnection(AWAY?{iceServers:[{urls:'stun:stun.l.google.com:19302'}]}:{});
+    if(AWAY){
+      dc=p.createDataChannel('controls');
+      dc.onmessage=e=>{try{const m=JSON.parse(e.data);(waiting.get(m.n)||(()=>{}))(m.data)}catch(_){}};
+    }
+    p.addTransceiver('video',{direction:'recvonly'});
+    const media=new MediaStream(); p.addTransceiver('audio',{direction:'recvonly'});
+    p.ontrack=e=>{
+      try{e.receiver.jitterBufferTarget=0}catch(_){} try{e.receiver.playoutDelayHint=0}catch(_){}
+      media.addTrack(e.track);
+      if(e.track.kind==='video'){v.srcObject=media; start(g)}
+    };
+    p.onconnectionstatechange=()=>{
+      if(g!==gen) return;
+      if(p.connectionState==='connected'){tries=0; prev=null; lastFrames=-1; stuck=0; statT=setInterval(stats,1000)}
+      if(p.connectionState==='failed'||p.connectionState==='closed') again();
+    };
+    const o=await p.createOffer();
+    /* ask for stereo; browsers assume mono otherwise */
+    const opus=(o.sdp.match(/a=rtpmap:(\d+) opus/i)||[])[1];
+    if(opus) o.sdp=o.sdp.replace(new RegExp('(a=fmtp:'+opus+' [^\\r\\n]*)'),'$1;stereo=1');
+    await p.setLocalDescription(o);
+    await gathered(p);
+    if(g!==gen) return;
+    const a=await api('/offer',{sdp:p.localDescription.sdp});
+    if(g!==gen){if(!AWAY)bye(a.id);return}
+    vid=a.id; if(a.state) show(a.state);
+    await p.setRemoteDescription({type:'answer',sdp:a.sdp});
+    retryT=setTimeout(()=>{if(g===gen&&p.connectionState!=='connected')again()},15000);
+  }catch(e){
+    if(g!==gen) return;
+    if(e.status===403){close(); note('Scan the code again',e.message,'Try again')}
+    else if(e.status){close(); note('Can’t show the screen',e.message,'Try again')}
+    else again();
+  }
+}
+function again(){
+  close(); tries++; ++gen; v.classList.remove('on');
+  if(tries>=4){note('Can’t reach your PC','Check that your PC is on, connected to the internet, and that Screen Mirror is open.','Try again');return}
+  note('Reconnecting',''); retryT=setTimeout(connect,700*tries);
+}
+$('retry').onclick=()=>{
+  if(pc&&pc.connectionState==='connected'){v.muted=!wantSound;v.play().then(clearNote).catch(()=>{});soundUI()} else {tries=0;connect()}
+};
+v.addEventListener('playing',()=>{v.classList.add('on');clearNote();layout();if(!sessionStorage.seen){try{sessionStorage.seen=1}catch(e){}showBar()}});
+v.addEventListener('resize',layout);
+
+let asking=false;
+async function stats(){
+  if(!pc) return; const g=gen;
+  let r=null; (await pc.getStats()).forEach(x=>{if(x.type==='inbound-rtp'&&x.kind==='video')r=x});
+  if(!r||g!==gen) return;
+  const n=r.framesDecoded||0;
+  if(prev){
+    const dt=(r.timestamp-prev.timestamp)/1000||1;
+    $('stat').textContent=`${v.videoWidth}×${v.videoHeight} · ${Math.round((n-(prev.framesDecoded||0))/dt)} fps · ${((r.bytesReceived-prev.bytesReceived)*8/dt/1e6).toFixed(1)} Mbps`;
+  }
+  prev=r;
+  /* the PC refreshes at least twice a second, so silence means trouble */
+  stuck=n===lastFrames?stuck+1:0; lastFrames=n;
+  if(stuck>=3&&!asking){
+    asking=true;
+    try{const s=await api('/state'); if(g===gen){ if(s.paused){close();++gen;v.classList.remove('on');note('Paused','Mirroring is paused on your PC.','Try again')}
+      else if(s.message&&stuck>=3) note('Waiting for the screen',s.message);
+      else if(stuck>=8) again(); }}
+    catch(e){if(g===gen)again()}
+    asking=false;
+  }else if(!stuck&&!v.paused) clearNote();
+}
+let lock=null;
+async function stayAwake(){try{if(!lock||lock.released)lock=await navigator.wakeLock.request('screen')}catch(e){}}
+v.addEventListener('playing',stayAwake);
+addEventListener('hashchange',()=>location.reload());
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){close();++gen} else {tries=0;connect()}
+});
+addEventListener('pagehide',()=>{close();++gen});
+addEventListener('pageshow',e=>{if(e.persisted){tries=0;connect()}});
+
+/* ---- controls ---- */
+function seg(el,opts,cur,pick){
+  el.replaceChildren(...opts.map(([val,text])=>{
+    const b=document.createElement('button'); b.textContent=text; b.setAttribute('aria-pressed',val===cur);
+    b.onclick=()=>{[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b)); pick(val); showBar()};
+    return b;
+  }));
+}
+function show(s){
+  const set=o=>api('/settings',o).then(show).catch(()=>{});
+  $('monRow').hidden=s.monitors.length<2;
+  seg($('mon'),s.monitors.map(m=>[m.id,m.name]),s.monitor,x=>{home();set({monitor:x})});
+  seg($('quality'),[['light','Light'],['balanced','Balanced'],['sharp','Sharp']],s.quality,x=>set({quality:x}));
+  seg($('fps'),[[30,'30 fps'],[60,'60 fps']],s.fps,x=>set({fps:x}));
+}
+function showBar(){bar.classList.remove('off');clearTimeout(hideT);hideT=setTimeout(hideBar,6000)}
+function hideBar(){clearTimeout(hideT);bar.classList.add('off')}
+$('rot').onclick=()=>{S.r=S.r?0:1;try{localStorage.setItem('rot',S.r)}catch(e){}home();showBar()};
+$('fit').onclick=()=>{home();showBar()};
+if(!v.webkitEnterFullscreen&&!document.documentElement.requestFullscreen) $('full').hidden=true;
+$('full').onclick=()=>{
+  hideBar();
+  if(v.webkitEnterFullscreen){try{v.webkitEnterFullscreen()}catch(e){}}
+  else if(document.fullscreenElement)document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(()=>{});
+};
+v.addEventListener('webkitendfullscreen',()=>v.play().catch(()=>{}));
+
+/* ---- size, pinch, pan ---- */
+let W=0,H=0;
+function layout(){
+  const vw=v.videoWidth||16, vh=v.videoHeight||9, cw=stage.clientWidth, ch=stage.clientHeight;
+  const [aw,ah]=S.r?[ch,cw]:[cw,ch], k=Math.min(aw/vw,ah/vh), w=vw*k, h=vh*k;
+  v.style.width=w+'px'; v.style.height=h+'px'; v.style.margin=`${-h/2}px 0 0 ${-w/2}px`;
+  [W,H]=S.r?[h,w]:[w,h]; apply();
+}
+function apply(){
+  const mx=Math.max(0,(W*S.z-stage.clientWidth)/2), my=Math.max(0,(H*S.z-stage.clientHeight)/2);
+  S.x=Math.min(mx,Math.max(-mx,S.x)); S.y=Math.min(my,Math.max(-my,S.y));
+  v.style.transform=`translate(${S.x}px,${S.y}px) rotate(${S.r*90}deg) scale(${S.z})`;
+}
+function home(){S.x=S.y=0;S.z=1;glide();layout()}
+function glide(){v.classList.add('glide');setTimeout(()=>v.classList.remove('glide'),240)}
+function zoomTo(z,px,py){
+  z=Math.min(6,Math.max(1,z)); const cx=px-stage.clientWidth/2, cy=py-stage.clientHeight/2, k=z/S.z;
+  S.x=cx-(cx-S.x)*k; S.y=cy-(cy-S.y)*k; S.z=z; apply();
+}
+addEventListener('resize',layout);
+const P=new Map(); let moved=false,multi=false,downAt=0,tapT=0,lastTap=null;
+const mid=()=>{const [a,b]=[...P.values()];return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}:{...a,d:0}};
+stage.addEventListener('pointerdown',e=>{
+  try{stage.setPointerCapture(e.pointerId)}catch(_){}
+  if(!P.size){moved=multi=false;downAt=e.timeStamp;stage.sx=e.clientX;stage.sy=e.clientY}
+  P.set(e.pointerId,{x:e.clientX,y:e.clientY}); if(P.size>1)multi=true;
+});
+stage.addEventListener('pointermove',e=>{
+  if(!P.has(e.pointerId)||P.size>2) return;
+  const a=mid(); P.set(e.pointerId,{x:e.clientX,y:e.clientY}); const b=mid();
+  if(!moved&&!multi&&Math.hypot(e.clientX-stage.sx,e.clientY-stage.sy)<9) return;
+  moved=true; S.x+=b.x-a.x; S.y+=b.y-a.y;
+  if(a.d&&b.d) zoomTo(S.z*b.d/a.d,b.x,b.y); else apply();
+});
+const up=e=>{
+  if(!P.delete(e.pointerId)||P.size||moved||multi||e.type==='pointercancel'||e.timeStamp-downAt>400) return;
+  const x=e.clientX,y=e.clientY;
+  if(!$('sound').hidden) return setSound(true);
+  if(lastTap&&e.timeStamp-lastTap.t<300&&Math.hypot(x-lastTap.x,y-lastTap.y)<40){
+    clearTimeout(tapT); lastTap=null; glide(); if(S.z>1.05){S.x=S.y=0;S.z=1;apply()} else zoomTo(2.5,x,y);
+  }else{
+    lastTap={t:e.timeStamp,x,y}; clearTimeout(tapT);
+    tapT=setTimeout(()=>bar.classList.contains('off')?showBar():hideBar(),300);
+  }
+};
+stage.addEventListener('pointerup',up); stage.addEventListener('pointercancel',up);
+stage.addEventListener('wheel',e=>{zoomTo(S.z*Math.exp(-e.deltaY/400),e.clientX,e.clientY)},{passive:true});
+document.addEventListener('gesturestart',e=>e.preventDefault());
+soundUI(); layout(); connect();
+</script>
+</body>
+</html>
